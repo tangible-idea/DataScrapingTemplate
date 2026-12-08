@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "홈택스 그리드 정렬 도우미",
+  "version": "0.1.0",
+  "description": "홈택스 조회 화면 그리드에 공급가액 등 컬럼 오름차순/내림차순 정렬 기능을 추가합니다.",
+  "content_scripts": [
+    {
+      "matches": ["https://hometax.go.kr/*", "https://*.hometax.go.kr/*"],
+      "js": ["content.js"],
+      "world": "MAIN",
+      "run_at": "document_idle",
+      "all_frames": true
+    }
+  ]
+}
