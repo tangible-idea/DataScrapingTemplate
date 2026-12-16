@@ -1,0 +1,18 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "hometax-jev",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "vars": {
+    "JEV_URL": "https://api.typesafe.ai/v1/systemone",
+    "DAILY_PER_IP": "500", // 접속 주소(IP)별 하루 상한
+    "DAILY_TOTAL": "5000" // 모든 이용자를 합친 하루 JEV 호출 상한
+  },
+  // `npx wrangler d1 create hometax-jev` 가 알려주는 database_id로 바꾼다 (비밀값 아님)
+  "d1_databases": [
+    { "binding": "DB", "database_name": "hometax-jev", "database_id": "e03645a3-d25c-47c0-b19c-df8751619f24" }
+  ]
+  // JEV_KEY는 여기 적지 말고: npx wrangler secret put JEV_KEY
+}
