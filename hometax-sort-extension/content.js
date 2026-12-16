@@ -247,28 +247,34 @@
     injectApplyButton(g, !!ddc);
   }
 
-  // [변경하기] 버튼 옆에 '전체 페이지 공제' 버튼
+  // [변경하기] 버튼 옆에 붙이는 버튼들
+  const APPLY_BTNS = [
+    { cls: 'htx-jev-btn', label: 'AI 분류 공제', color: '#1a5fb4', title: '가맹점을 분류해 보여주고, 확인한 항목만 공제로 저장합니다.' },
+    { cls: 'htx-allpages-btn', label: '전체 페이지 공제', color: '#c0392b', title: '모든 페이지를 넘겨가며 공제로 바꾸고 [변경하기]까지 저장합니다. (실행 전 확인창이 뜹니다)' },
+  ];
   function injectApplyButton(g, hasDdc) {
     const apply = applyBtnOf(g);
     const wrap = apply?.parentElement;
     if (!apply || !wrap || !hasDdc) return;
-    let mine = wrap.parentElement.querySelector(':scope > .htx-allpages-wrap');
-    if (mine) {
-      mine.querySelector('.htx-allpages-btn').dataset.grid = g.id;
-      return;
+    let prev = wrap;
+    for (const d of APPLY_BTNS) {
+      let mine = wrap.parentElement.querySelector(`:scope > .${d.cls}-wrap`);
+      if (!mine) {
+        mine = document.createElement('span');
+        mine.className = `${wrap.className} ${d.cls}-wrap`;
+        mine.style.marginLeft = '8px';
+        const b = document.createElement('input');
+        b.type = 'button';
+        b.className = `${apply.className || ''} ${d.cls}`;
+        b.value = d.label;
+        b.title = d.title;
+        b.style.cssText = `background:${d.color} !important;border-color:${d.color} !important;color:#fff !important;`;
+        mine.appendChild(b);
+        prev.after(mine);
+      }
+      mine.querySelector('.' + d.cls).dataset.grid = g.id;
+      prev = mine;
     }
-    mine = document.createElement('span');
-    mine.className = wrap.className + ' htx-allpages-wrap';
-    mine.style.marginLeft = '8px';
-    const b = document.createElement('input');
-    b.type = 'button';
-    b.className = (apply.className || '') + ' htx-allpages-btn';
-    b.value = '전체 페이지 공제';
-    b.dataset.grid = g.id;
-    b.title = '모든 페이지를 넘겨가며 공제로 바꾸고 [변경하기]까지 저장합니다. (실행 전 확인창이 뜹니다)';
-    b.style.cssText = 'background:#c0392b !important;border-color:#c0392b !important;color:#fff !important;';
-    mine.appendChild(b);
-    wrap.after(mine);
   }
 
   // ---------- 현재 화면 모두 공제 ----------
@@ -287,10 +293,18 @@
   const selText = (s) => s.options[s.selectedIndex]?.text.trim();
   const applyBtnOf = (g) => document.getElementById(g.id.slice(0, g.id.lastIndexOf('_') + 1) + 'trigger19');
 
-  // 현재 페이지 상태만 읽기 (체크/변경 없음)
-  function scanPage(g) {
+  // 선택박스가 속한 행의 데이터
+  const rowOf = (g, s) => {
+    const m = (s.id + ' ' + (s.closest('td')?.id || '')).match(/_cell_(\d+)_/);
+    if (!m) throw new Error('행 번호를 읽지 못했습니다');
+    return g.dl.getRowJSON(+m[1]);
+  };
+
+  // 현재 페이지 상태만 읽기 (체크/변경 없음). want(row)가 있으면 해당 행만 센다
+  function scanPage(g, want) {
     let toChange = 0, locked = 0, already = 0;
     for (const s of ddcSelects(g)) {
+      if (want && !want(rowOf(g, s))) continue;
       const cb = s.closest('tr')?.querySelector('input[type=checkbox]');
       if (cb?.disabled) locked++;
       else if (selText(s) === TARGET) already++;
@@ -322,6 +336,30 @@
       await sleep(20);
     }
     return { changed, already, locked };
+  }
+
+  // 현재 페이지: want(row)인 행만 하나씩 체크해서 '공제'로. (저장은 하지 않음)
+  async function deductRows(g, want) {
+    let changed = 0;
+    for (const s0 of ddcSelects(g)) {
+      if (!want(rowOf(g, s0))) continue;
+      const cb = s0.closest('tr')?.querySelector('input[type=checkbox]');
+      if (!cb || cb.disabled || selText(s0) === TARGET) continue;
+      if (!cb.checked) cb.click();
+      let s = s0;
+      for (let t = 0; t < 20; t++) {
+        s = (s0.id && document.getElementById(s0.id)) || s0;
+        if (!s.disabled) break;
+        await sleep(100);
+      }
+      if (s.disabled) throw new Error('행을 체크해도 공제여부가 열리지 않습니다');
+      s.value = [...s.options].find((x) => x.text.trim() === TARGET).value;
+      s.dispatchEvent(new Event('input', { bubbles: true }));
+      s.dispatchEvent(new Event('change', { bubbles: true }));
+      changed++;
+      await sleep(20);
+    }
+    return { changed };
   }
 
   async function makeAllDeduct(g) {
@@ -392,7 +430,7 @@
     }
   }
 
-  async function scanAllPages(g, onProgress) {
+  async function scanAllPages(g, onProgress, onPage) {
     const pg = findPageList(g.el);
     const total = pg ? pg.comp.getCount() : 1;
     const start = pg ? pg.comp.getSelectedIndex() : 1;
@@ -402,6 +440,7 @@
         onProgress?.(i, total);
         if (pg) await goPage(pg, g.dl, i);
         const r = scanPage(g);
+        onPage?.();
         sum.toChange += r.toChange; sum.locked += r.locked; sum.already += r.already;
         if (r.toChange) sum.pagesWithWork++;
       }
@@ -412,7 +451,7 @@
   }
 
   let stopReq = false;
-  async function runAllPagesDeduct(g, ui) {
+  async function runAllPagesDeduct(g, ui, want) {
     const dl = g.dl;
     let applied = 0, savedPages = 0;
     let p = 1, guard = 0, lastStuck = null;
@@ -421,7 +460,7 @@
       const total = pg ? pg.comp.getCount() : 1;
       if (p > total) break;
       if (pg) await goPage(pg, dl, p);
-      const r = scanPage(g);
+      const r = scanPage(g, want);
       ui.progress(`${p}/${total}페이지 확인 중 · 저장 ${applied}건`);
       if (!r.toChange) { p++; continue; }
       // 같은 페이지가 저장 후에도 그대로면 무한반복 방지
@@ -429,7 +468,7 @@
       if (key === lastStuck) throw new Error(`${p}페이지가 저장 후에도 바뀌지 않습니다. 중단합니다.`);
       lastStuck = key;
 
-      const d = await deductCurrentPage(g);
+      const d = want ? await deductRows(g, want) : await deductCurrentPage(g);
       ui.log(`${p}페이지: 공제로 ${d.changed}건 변경 → [변경하기]`);
       await clickApplyAndConfirm(g, ui.log);
       applied += d.changed;
@@ -547,6 +586,253 @@
     }
   }
 
+  // ---------- AI(JEV) 분류 공제 ----------
+  // 결제대행사(PG/VAN/간편결제)는 AI에 묻지 않고 여기서 판별한다
+  const PG_NAME = /나이스(정보통신|페이먼츠)|토스페이먼츠|비바리퍼블리카|한국정보통신|케이씨피|KCP|네이버파이낸셜|카카오페이|쿠팡페이|이니시스|케이지파이낸셜|모빌리언스|헥토파이낸셜|갤럭시아머니트리|코페이|다날|스마트로|페이레터|한국결제네트웍스|NICEPAY/i;
+  const PG_INDUSTRY = /결제대행|전자지급|전자금융업|전자결제/;
+  const isPg = (m) => PG_NAME.test(m.name.replace(/\s/g, '')) || PG_INDUSTRY.test(m.industry.replace(/\s/g, ''));
+
+  const MIN_P = 0.9; // 이 확률 미만이면 자동 선택하지 않음
+  const CATS = {
+    office_it: ['통신·IT·사무', 'yes'],
+    meal_cafe: ['식비·카페', 'ask'],
+    grocery: ['편의점·마트', 'ask'],
+    household: ['생활용품·소매', 'ask'],
+    transport: ['교통·주차', 'ask'],
+    rent_facility: ['임대·관리비', 'ask'],
+    payment_agent: ['결제대행 추정', 'ask'],
+    other: ['기타', 'ask'],
+    medical: ['병원·약국', 'no'],
+    leisure: ['여가', 'no'],
+    finance: ['금융·보험', 'no'],
+  };
+  const VERDICT = { yes: '공제 후보', ask: '직접 확인', no: '불공제 권장' };
+
+  const str = (v) => String(v ?? '').trim();
+  const merchantKey = (r) => [r.mrntTxprDscmNoEncCntn, r.mrntTxprNm, r.bcNm, r.tfbNm].map(str).join('|');
+
+  // 거래 1건 식별 (날짜·카드·금액까지 같은 거래는 구분할 수 없어 한 줄로 묶는다)
+  const itemKey = (r) => [merchantKey(r), r.aprvDt, r.busnCrdCardNoEncCntn, r.splCft, r.vaTxamt, r.totaTrsAmt].map(str).join('|');
+  const fmtDate = (v) => str(v).replace(/^(\d{4})(\d{2})(\d{2})$/, '$1-$2-$3');
+  const total = (arr, k) => arr.reduce((a, m) => a + m[k], 0);
+
+  // bridge.js를 거쳐 background.js에 요청
+  let reqSeq = 0;
+  function callExt(type, payload, timeout = 120000) {
+    return new Promise((resolve, reject) => {
+      const id = `${Date.now()}-${++reqSeq}`;
+      const done = (f, v) => { clearTimeout(timer); window.removeEventListener('message', on); f(v); };
+      const on = (e) => {
+        if (e.source !== window || e.data?.__htxJev !== 'res' || e.data.id !== id) return;
+        e.data.ok ? done(resolve, e.data.data) : done(reject, new Error(e.data.error));
+      };
+      const timer = setTimeout(() => done(reject, new Error('확장 응답이 없습니다. 홈택스 페이지를 새로고침하세요')), timeout);
+      window.addEventListener('message', on);
+      window.postMessage({ __htxJev: 'req', id, type, payload }, location.origin);
+    });
+  }
+
+  function openJevDialog(g) {
+    if (busy) return;
+    ensureUI();
+    root.querySelector('.ov')?.remove();
+    const ov = document.createElement('div');
+    ov.className = 'ov';
+    ov.innerHTML = `
+      <div class="modal small jev">
+        <div class="mh"><b>AI 분류 공제</b></div>
+        <div class="body">
+          <div class="msg"></div>
+          <label class="opt" hidden><input type="checkbox" class="pg" checked> <span></span></label>
+          <div class="res"></div><div class="log"></div>
+        </div>
+        <div class="ft"><button class="b go q" hidden></button><button class="b x">닫기</button></div>
+      </div>`;
+    root.appendChild(ov);
+    const $ = (q) => ov.querySelector(q);
+    const msg = $('.msg'), go = $('.go'), x = $('.x'), opt = $('.opt'), pgBox = $('.pg'), logEl = $('.log');
+    const log = (t) => { const d = document.createElement('div'); d.textContent = t; logEl.appendChild(d); logEl.scrollTop = logEl.scrollHeight; };
+    const setGo = (label, fn) => { go.hidden = !label; go.disabled = false; go.textContent = label || ''; go.onclick = fn || null; };
+    const fail = (e) => { console.error(TAG, e); msg.textContent = '중단됨: ' + e.message; setGo(); };
+    let running = false;
+    // 화면을 자동으로 넘기는 동안에는 닫지 못하게 하고, 저장 중에는 중지 요청만 받는다
+    const work = async (fn) => {
+      busy = true;
+      x.disabled = true;
+      try { await fn(); } catch (e) { fail(e); } finally { busy = false; running = false; x.disabled = false; x.textContent = '닫기'; }
+    };
+    x.onclick = () => {
+      if (running) { stopReq = true; x.disabled = true; x.textContent = '중지 요청됨'; return; }
+      ov.remove();
+    };
+
+    const merchants = new Map();
+    const modCount = g.dl.getModifiedIndex?.().length || 0;
+    if (modCount) {
+      msg.textContent = `저장하지 않은 변경(체크 포함)이 ${modCount}건 있습니다. [조회]로 초기화한 뒤 계속할까요? (저장 안 된 변경은 사라집니다)`;
+      setGo('조회로 초기화 후 계속', () => { setGo(); msg.textContent = '조회로 초기화하는 중...'; work(async () => { await requery(g); await scan(); }); });
+    } else work(scan);
+
+    async function scan() {
+      g.dl.clearSortFilter?.();
+      const sum = await scanAllPages(g, (i, n) => (msg.textContent = `전체 페이지 확인 중... ${i}/${n}`), () => {
+        for (const s of ddcSelects(g)) {
+          const cb = s.closest('tr')?.querySelector('input[type=checkbox]');
+          if (cb?.disabled || selText(s) === TARGET) continue;
+          const r = rowOf(g, s);
+          const k = merchantKey(r);
+          let m = merchants.get(k);
+          if (!m) merchants.set(k, (m = { key: k, name: str(r.mrntTxprNm), sector: str(r.bcNm), industry: str(r.tfbNm), n: 0, sum: 0, items: [] }));
+          const amt = Number(String(r.totaTrsAmt ?? 0).replace(/,/g, '')) || 0;
+          const ik = itemKey(r);
+          let it = m.items.find((v) => v.key === ik);
+          if (!it) m.items.push((it = { key: ik, date: fmtDate(r.aprvDt), n: 0, sum: 0, on: false }));
+          it.n++; it.sum += amt;
+          m.n++; m.sum += amt;
+        }
+      });
+      if (!merchants.size) {
+        msg.textContent = `바꿀 항목이 없습니다. (이미 공제 ${sum.already}건 · 변경불가 ${sum.locked}건)`;
+        return;
+      }
+      intro(sum);
+    }
+
+    function intro(sum) {
+      const list = [...merchants.values()];
+      list.forEach((m) => (m.pg = isPg(m)));
+      const pgs = list.filter((m) => m.pg), rest = list.filter((m) => !m.pg);
+      opt.hidden = false;
+      pgs.forEach((m) => { m.label = '결제대행사'; setOn(m, true); });
+      pgs.sort((a, b) => b.sum - a.sum);
+      const optText = opt.querySelector('span');
+      const tb = merchantTable(pgs, () => {
+        const its = pgs.flatMap((m) => m.items), on = its.filter((v) => v.on);
+        pgBox.checked = on.length > 0 && on.length === its.length;
+        pgBox.indeterminate = on.length > 0 && on.length < its.length;
+        optText.textContent = `결제대행사는 AI 판단 없이 전부 공제 (${total(its, 'n')}건 중 ${total(on, 'n')}건 선택 · ${won(total(on, 'sum'))}원)`;
+      });
+      pgBox.onchange = () => { pgs.forEach((m) => setOn(m, pgBox.checked)); tb.refresh(); };
+      opt.hidden = !pgs.length;
+      if (pgs.length) { $('.modal').classList.remove('small'); $('.res').replaceChildren(tb.el); }
+      msg.textContent =
+        `불공제 ${sum.toChange}건 (가맹점 ${list.length}곳)을 찾았습니다. 결제대행사를 뺀 ${rest.length}곳의 가맹점명·업태·업종을 AI로 보내 분류합니다. 결과를 확인한 뒤에 저장합니다. 가맹점 줄을 누르면 거래 내역이 펼쳐집니다.`;
+      setGo(rest.length ? '분류 시작' : '계속', () => {
+        setGo();
+        opt.hidden = true;
+        $('.res').replaceChildren();
+        work(() => classifyAll(list, rest));
+      });
+    }
+
+    async function classifyAll(list, targets) {
+      for (let i = 0; i < targets.length; i += 8) {
+        msg.textContent = `분류 중... ${i}/${targets.length}곳`;
+        const part = targets.slice(i, i + 8);
+        try {
+          const out = await callExt('classify', part.map(({ name, sector, industry }) => ({ name, sector, industry })));
+          part.forEach((m, j) => (m.ai = out[j]));
+        } catch (e) {
+          // 한도 초과·서버 장애여도 결제대행사와 이미 분류된 곳은 계속 처리할 수 있게 한다
+          targets.slice(i).forEach((m) => (m.ai = { error: e.message }));
+          break;
+        }
+      }
+      for (const m of list) {
+        if (m.pg) {
+          m.verdict = m.items.some((v) => v.on) ? '공제 (옵션)' : VERDICT.ask;
+        } else if (!m.ai || m.ai.error) {
+          m.label = m.ai ? '분류 실패' : '분류 안 함';
+          m.verdict = m.ai?.error || VERDICT.ask;
+          setOn(m, false);
+        } else {
+          const [label, v] = CATS[m.ai.category];
+          const sure = m.ai.p >= MIN_P;
+          m.label = `${label} ${Math.round(m.ai.p * 100)}%`;
+          m.verdict = sure ? VERDICT[v] : VERDICT.ask;
+          setOn(m, sure && v === 'yes');
+        }
+      }
+      review(list);
+    }
+
+    function setOn(m, v) { m.items.forEach((it) => (it.on = v)); }
+
+    // 가맹점 행 + 펼치면 거래 행. 체크는 양쪽 모두 가능하고 선택 상태는 거래(items)에만 보관한다
+    function merchantTable(list, onChange) {
+      const el = document.createElement('table');
+      el.innerHTML = '<thead><tr><th>공제</th><th>가맹점명 / 승인일자</th><th>업종</th><th>건수</th><th>합계</th><th>분류</th><th>판정</th></tr></thead>';
+      const painters = [];
+      const refresh = () => { painters.forEach((f) => f()); onChange(); };
+      const addRow = (body, cells, cls, onCheck, onRow) => {
+        const tr = body.insertRow();
+        tr.className = cls;
+        const c = document.createElement('input');
+        c.type = 'checkbox';
+        c.onchange = () => { onCheck(c.checked); refresh(); };
+        tr.insertCell().appendChild(c);
+        cells.forEach((v, i) => {
+          const td = tr.insertCell();
+          td.textContent = v;
+          if (i === 2 || i === 3) td.className = 'n';
+        });
+        tr.onclick = (e) => { if (e.target !== c) (onRow || (() => c.click()))(); };
+        return { tr, c };
+      };
+      for (const m of list) {
+        const body = el.createTBody();
+        let shown = false;
+        const head = addRow(body, [m.name, m.industry, m.n, won(m.sum), m.label || '', m.verdict || ''], 'mrow', (v) => setOn(m, v), () => { shown = !shown; show(); });
+        const subs = [...m.items].sort((a, b) => b.date.localeCompare(a.date)).map((it) => {
+          const r = addRow(body, [it.date + (it.sum < 0 ? ' (취소)' : ''), '', it.n, won(it.sum), '', ''], 'irow', (v) => (it.on = v));
+          painters.push(() => (r.c.checked = it.on));
+          return r.tr;
+        });
+        const show = () => { head.tr.cells[1].dataset.arrow = shown ? '▾ ' : '▸ '; subs.forEach((t) => (t.hidden = !shown)); };
+        show();
+        painters.push(() => {
+          const k = m.items.filter((v) => v.on).length;
+          head.c.checked = k === m.items.length;
+          head.c.indeterminate = k > 0 && k < m.items.length;
+        });
+      }
+      refresh();
+      return { el, refresh };
+    }
+
+    function review(list) {
+      $('.modal').classList.remove('small');
+      msg.textContent = '체크한 거래만 공제로 저장합니다. 가맹점 줄을 누르면 거래 내역이 펼쳐집니다.';
+      const some = (m) => +m.items.some((v) => v.on);
+      list.sort((a, b) => some(b) - some(a) || b.sum - a.sum);
+      const tb = merchantTable(list, () => {
+        const on = list.flatMap((m) => m.items).filter((v) => v.on);
+        setGo(`선택한 ${total(on, 'n')}건 공제로 저장`, () => save(new Set(on.map((v) => v.key)), $('.res table')));
+        go.disabled = !on.length;
+      });
+      $('.res').replaceChildren(tb.el);
+    }
+
+    function save(keys, tb) {
+      setGo();
+      tb.remove();
+      $('.modal').classList.add('small');
+      stopReq = false;
+      work(async () => {
+        running = true;
+        x.disabled = false;
+        x.textContent = '중지';
+        const r = await runAllPagesDeduct(
+          g,
+          { log, progress: (t) => (msg.textContent = '저장 중... (화면을 이동하지 마세요) ' + t) },
+          (row) => keys.has(itemKey(row))
+        );
+        msg.textContent = `${r.stopped ? '중지했습니다' : '완료했습니다'}. 공제로 ${r.applied}건 저장.`;
+      });
+    }
+  }
+  const won = (n) => n.toLocaleString('ko-KR');
+
   // [조회] 버튼을 눌러 다시 불러오고, 수정 상태가 0이 될 때까지 대기
   async function requery(g) {
     const btn = document.getElementById(g.id.slice(0, g.id.lastIndexOf('_') + 1) + 'btnSearch');
@@ -571,6 +857,14 @@
       e.preventDefault();
       const g = findGrids().find((x) => x.id === ap.dataset.grid);
       if (g) openAllPagesDialog(g);
+      return;
+    }
+    const jv = e.target instanceof Element && e.target.closest('.htx-jev-btn');
+    if (jv) {
+      e.stopImmediatePropagation();
+      e.preventDefault();
+      const g = findGrids().find((x) => x.id === jv.dataset.grid);
+      if (g) openJevDialog(g);
       return;
     }
     const a = e.target instanceof Element && e.target.closest('.htx-alldeduct-btn');
@@ -714,6 +1008,14 @@
         .modal.small { width:min(520px,94vw); height:auto; max-height:80vh; }
         .modal .body { padding:14px; overflow:auto; }
         .modal .msg { line-height:1.7; }
+        .modal .opt { display:block; margin-top:12px; padding:10px; background:#f5f8fc; border-radius:4px; cursor:pointer; }
+        .modal .res { margin-top:10px; }
+        .mrow td { font-weight:600; background:#fafbfc; }
+        .mrow td[data-arrow]::before { content:attr(data-arrow); color:#1a5fb4; }
+        .irow td { color:#444; }
+        .irow td:nth-child(1), .irow td:nth-child(2) { padding-left:26px; }
+        .modal.jev .body { flex:1; }
+        [hidden] { display:none !important; }
         .modal .log { margin-top:10px; max-height:240px; overflow:auto; font-size:12px; color:#444; background:#f7f7f7; border-radius:4px; padding:0 8px; }
         .modal .log:empty { display:none; }
         .modal .ft { padding:10px 14px; border-top:1px solid #ddd; text-align:right; }
